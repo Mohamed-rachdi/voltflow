@@ -1,0 +1,35 @@
+[project]
+name = "voltflow"
+version = "0.1.0"
+description = "EV charging and energy analytics platform on Snowflake, dbt and Streamlit"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "snowflake-connector-python[pandas]>=3.12",
+    "dbt-snowflake>=1.8",
+    "requests>=2.32",
+    "pandas>=2.2",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "python-dotenv>=1.0",
+    "loguru>=0.7",
+]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.8",
+    "pytest>=8.3",
+    "pre-commit>=4.0",
+    "sqlfluff>=3.2",
+    "sqlfluff-templater-dbt>=3.2",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "UP", "B", "SIM", "PTH"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
