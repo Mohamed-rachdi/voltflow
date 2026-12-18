@@ -1,67 +1,75 @@
 # Décisions d'architecture
 
-Ce document consigne les arbitrages structurants du projet. Chaque décision suit le même format : contexte, décision, alternatives écartées, conséquences.
+Chaque décision suit le même format : contexte, décision, alternatives écartées, conséquences.
 
 ---
 
-## ADR 001 : Snowflake comme entrepôt
+## ADR 001 : Snowflake comme entrepôt, et tout le projet à l'intérieur
 
-**Contexte.** Le projet manipule des données horaires volumineuses et des géométries ponctuelles, avec des pics de calcul très courts lors des runs dbt.
+**Contexte.** Le projet manipule 182 000 lignes géolocalisées et doit produire une application consultable, sans poste de développement configuré.
 
-**Décision.** Snowflake, en essai gratuit puis sur un warehouse XS avec auto-suspend à 60 secondes.
+**Décision.** Tout tourne dans Snowflake : SQL dans Workspaces, transformations avec dbt Projects on Snowflake, restitution avec Streamlit in Snowflake. Aucune installation locale.
 
 **Alternatives écartées.**
-- BigQuery : déjà maîtrisé par l'auteur, donc moins démonstratif, et le modèle de facturation à l'octet scanné se prête mal aux runs dbt répétés en développement.
-- DuckDB : excellent en local mais ne permet pas de démontrer RBAC, Snowpipe ni Streams and Tasks.
+- BigQuery, déjà maîtrisé par l'auteur, donc moins démonstratif.
+- Une pile locale Docker avec Airflow et dbt Core, qui aurait ajouté une journée de configuration avant la première ligne de données.
 
-**Conséquences.** Il faut gérer activement les coûts, d'où les resource monitors de l'ADR 004. Les fonctions géospatiales `ST_` remplacent PostGIS, avec une couverture suffisante pour des jointures point dans polygone.
-
----
-
-## ADR 002 : dbt Core plutôt que dbt Cloud
-
-**Contexte.** Les transformations doivent être testées, documentées et revues en pull request.
-
-**Décision.** dbt Core exécuté par Airflow en production et par GitHub Actions en CI.
-
-**Alternatives écartées.** dbt Cloud, dont l'ordonnanceur ferait doublon avec Airflow et dont la couche gratuite limite le nombre de places.
-
-**Conséquences.** L'orchestration est à écrire, mais le build CI sur schéma éphémère devient possible : chaque pull request construit les modèles modifiés dans un schéma `PR_<numéro>` détruit à la fermeture.
+**Conséquences.** Pas de Docker ni d'Airflow à montrer. En contrepartie, le projet démontre la maîtrise d'une architecture Snowflake native complète, et il a atteint une application fonctionnelle en quelques heures. L'orchestration passera par Snowflake Tasks.
 
 ---
 
-## ADR 003 : trois couches et une couche intermediate éphémère
+## ADR 002 : schéma inféré plutôt que DDL écrit à la main
 
-**Contexte.** Le risque classique est de mélanger nettoyage et logique métier dans un modèle unique illisible.
+**Contexte.** Le fichier source compte 50 colonnes dont les noms et les types peuvent évoluer à chaque republication par data.gouv.fr.
 
-**Décision.** RAW immuable, STAGING en vues de typage, INTERMEDIATE en modèles `ephemeral`, MARTS en tables et modèles incrémentaux.
+**Décision.** `INFER_SCHEMA` combiné à `CREATE TABLE USING TEMPLATE` déduit la structure du fichier, et `COPY INTO ... MATCH_BY_COLUMN_NAME = CASE_INSENSITIVE` charge par nom de colonne.
 
-**Conséquences.** Les modèles `ephemeral` ne consomment aucun stockage et restent compilés dans les marts, ce qui garde le lineage lisible sans multiplier les objets.
-
----
-
-## ADR 004 : maîtrise des coûts
-
-**Décision.** Un resource monitor par warehouse, suspension à 80 pour cent du quota mensuel, warehouse XS partout, auto-suspend à 60 secondes, clustering uniquement sur la table de faits horaire une fois son volume dépassant le seuil utile.
-
-**Conséquences.** Le coût du projet reste dans l'enveloppe de l'essai gratuit. Les crédits consommés par modèle dbt sont suivis dans un mart dédié alimenté depuis `SNOWFLAKE.ACCOUNT_USAGE`.
+**Conséquences.** Un changement d'ordre des colonnes en amont ne casse pas le chargement. Un ajout de colonne demande une seule reconstruction de la table RAW. À noter : `INFER_SCHEMA` ne lit pas le contexte `USE SCHEMA`, ses arguments doivent être pleinement qualifiés.
 
 ---
 
-## ADR 005 : SARIMAX pour la prévision
+## ADR 003 : trois couches, RAW immuable
 
-**Contexte.** La consommation électrique est fortement saisonnière, avec une saisonnalité journalière et hebdomadaire, et dépend de la température.
+**Décision.** RAW immuable, STAGING en vues de typage, MARTS en tables.
 
-**Décision.** SARIMAX avec la température comme variable exogène, entraîné par zone de prix.
-
-**Alternatives écartées.** Un modèle de deep learning, dont le coût d'entraînement et la complexité d'industrialisation ne se justifient pas face au gain attendu sur un horizon de 48 heures.
-
-**Conséquences.** Le modèle reste explicable, s'entraîne en quelques secondes et se réentraîne quotidiennement dans le DAG sans infrastructure dédiée.
+**Conséquences.** Corriger une règle de nettoyage se résume à relancer `dbt build`. Si le nettoyage avait eu lieu pendant le chargement, chaque correction aurait exigé un rechargement de 124 Mo, et la valeur d'origine aurait été perdue.
 
 ---
 
-## ADR 006 : idempotence de l'ingestion
+## ADR 004 : neutraliser les valeurs douteuses plutôt que supprimer les lignes
 
-**Décision.** Chaque extraction écrit un fichier nommé `<source>/<date_partition>/<run_id>.json.gz` dans un stage interne. Le rejeu d'une même partition remplace les fichiers de cette partition au lieu de dupliquer les lignes.
+**Contexte.** 8 738 points de charge sur 182 178 déclarent une puissance impossible : 8 082 à zéro, 639 entre 430 et 16 000 kW, 17 manifestement saisis en watts.
 
-**Conséquences.** Un backfill Airflow sur trente jours est sûr et rejouable. La colonne `_source_file` de chaque table RAW permet de remonter à l'exécution qui a produit une ligne.
+**Décision.** La puissance est mise à `NULL` quand elle est inexploitable, corrigée quand la conversion watts vers kilowatts donne une valeur plausible, et la décision appliquée est inscrite dans une colonne `qualite_puissance` qui prend cinq valeurs contrôlées par un test.
+
+**Alternative écartée.** Filtrer ces lignes, ce qui aurait retiré 4,8 % des points de la carte et faussé toute analyse de couverture territoriale.
+
+**Conséquences.** Les agrégats de puissance ignorent les valeurs nulles, les comptages de points restent complets, et un analyste peut à tout moment mesurer la part de données reconstruites. Règle générale retenue : ne jamais supprimer une ligne à cause d'une seule colonne fautive.
+
+---
+
+## ADR 005 : surcharge de `generate_schema_name`
+
+**Contexte.** Par défaut, dbt concatène le schéma cible et le schéma personnalisé, ce qui produit `STAGING_MARTS` au lieu de `MARTS`.
+
+**Décision.** Surcharger la macro `generate_schema_name` pour utiliser le schéma personnalisé tel quel.
+
+**Conséquences.** Les modèles atterrissent exactement dans `VOLTFLOW.MARTS`. Le comportement par défaut, pensé pour isoler les développeurs qui partagent un même entrepôt, n'a pas de sens sur un projet mono-utilisateur.
+
+---
+
+## ADR 006 : chargement par stage interne, Snowpipe en cible
+
+**Contexte.** Les *External Access Integrations* ne sont pas disponibles sur un compte d'essai, donc Snowflake ne peut pas appeler l'API de data.gouv.fr.
+
+**Décision.** Le fichier est déposé dans un stage interne depuis le navigateur, puis chargé par `COPY INTO`.
+
+**Conséquences.** Le pipeline est reproductible mais pas encore automatisé. Le passage à Snowpipe sur arrivée de fichier ne modifie aucune couche en aval, puisque la frontière du système reste la table `RAW.IRVE_STATIQUE`. C'est précisément l'intérêt d'avoir isolé l'ingestion.
+
+---
+
+## ADR 007 : lecture seule pour l'application
+
+**Décision.** L'application Streamlit ne requête que `VOLTFLOW.MARTS`, et le rôle `VOLTFLOW_REPORTER` ne dispose d'aucun droit sur `RAW` ni `STAGING`.
+
+**Conséquences.** Une faille dans l'application ne donne accès qu'à des agrégats publics. Cette contrainte oblige aussi à faire porter toute la logique métier par dbt, et non par le code de présentation.

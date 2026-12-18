@@ -1,0 +1,13 @@
+version: 2
+
+sources:
+  - name: raw
+    database: VOLTFLOW
+    schema: RAW
+    description: "Donnees brutes, aucune transformation"
+    tables:
+      - name: irve_statique
+        description: "Base nationale consolidee des points de recharge, data.gouv.fr"
+        columns:
+          - name: id_pdc_itinerance
+            description: "Identifiant national du point de charge"

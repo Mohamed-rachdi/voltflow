@@ -1,0 +1,7 @@
+[sqlfluff]
+dialect = snowflake
+max_line_length = 100
+exclude_rules = LT05, LT02, ST06, AM04, RF01
+
+[sqlfluff:indentation]
+indented_joins = false

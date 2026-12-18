@@ -1,0 +1,31 @@
+version: 2
+
+models:
+  - name: stg_irve_points_de_charge
+    description: >
+      Points de charge nettoyes, types et dedoublonnes.
+      Grain : une prise physique, pas une station.
+    columns:
+      - name: pdc_id
+        description: "Identifiant national d itinerance du point de charge"
+        tests:
+          - not_null
+          - unique
+
+      - name: station_id
+        description: "Identifiant de la station qui heberge le point"
+        tests:
+          - not_null
+
+      - name: categorie_puissance
+        description: "Classement de la puissance delivree"
+        tests:
+          - accepted_values:
+              values: ['ultra_rapide', 'rapide', 'accelere', 'normal', 'inconnue']
+
+      - name: qualite_puissance
+        description: "Trace ce qui a ete fait a la valeur brute de puissance"
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['valide', 'corrigee_watts', 'non_renseignee', 'manquante', 'aberrante']

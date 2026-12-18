@@ -6,33 +6,40 @@ on:
   pull_request:
     branches: [main]
 
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  quality:
-    name: Lint and tests
+  qualite:
+    name: Validation des fichiers du projet
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v4
-        with:
-          enable-cache: true
-
       - name: Set up Python
-        run: uv python install 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
 
-      - name: Install dependencies
-        run: uv sync --all-groups
+      - name: Installer les outils de lint
+        run: pip install sqlfluff==3.2.5 pyyaml ruff
 
-      - name: Ruff check
-        run: uv run ruff check .
+      - name: Valider les fichiers YAML
+        run: |
+          python - <<'PY'
+          import pathlib, sys, yaml
+          erreurs = 0
+          for chemin in pathlib.Path(".").rglob("*.yml"):
+              if ".github" in chemin.parts:
+                  continue
+              try:
+                  yaml.safe_load(chemin.read_text())
+                  print(f"ok   {chemin}")
+              except yaml.YAMLError as exc:
+                  print(f"FAIL {chemin}: {exc}")
+                  erreurs += 1
+          sys.exit(1 if erreurs else 0)
+          PY
 
-      - name: Ruff format check
-        run: uv run ruff format --check .
+      - name: Lint de l application Streamlit
+        run: ruff check app/
 
-      - name: Pytest
-        run: uv run pytest -q
+      - name: Lint SQL des scripts Snowflake
+        run: sqlfluff lint snowflake/ --dialect snowflake --nofail

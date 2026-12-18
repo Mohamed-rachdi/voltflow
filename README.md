@@ -1,14 +1,12 @@
 # VoltFlow
 
-**Plateforme analytique de bout en bout sur la recharge électrique et la consommation d'énergie en France.**
-Ingestion d'APIs publiques, entrepôt Snowflake, transformations dbt, prévision de série temporelle et application Streamlit cartographique, le tout orchestré par Airflow et déployé via GitHub Actions.
+**Plateforme analytique de bout en bout sur l'infrastructure de recharge électrique en France, construite entièrement dans Snowflake.**
 
-![Status](https://img.shields.io/badge/status-in%20progress-yellow)
+Ingestion de la base nationale consolidée IRVE, entrepôt en couches, transformations dbt testées, et application Streamlit cartographique.
+
 ![Snowflake](https://img.shields.io/badge/Snowflake-29B5E8?logo=snowflake&logoColor=white)
 ![dbt](https://img.shields.io/badge/dbt-FF694B?logo=dbt&logoColor=white)
-![Airflow](https://img.shields.io/badge/Airflow-017CEE?logo=apacheairflow&logoColor=white)
 ![Streamlit](https://img.shields.io/badge/Streamlit-FF4B4B?logo=streamlit&logoColor=white)
-![Terraform](https://img.shields.io/badge/Terraform-7B42BC?logo=terraform&logoColor=white)
 ![Python](https://img.shields.io/badge/Python%203.11-3776AB?logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -16,21 +14,33 @@ Ingestion d'APIs publiques, entrepôt Snowflake, transformations dbt, prévision
 
 ## Le problème
 
-Le parc de bornes de recharge français dépasse les 150 000 points. Savoir où la demande va croître suppose de croiser trois choses que personne ne publie ensemble : la localisation des bornes, la consommation électrique réelle du réseau et la météo qui la pilote. VoltFlow assemble ces sources dans un entrepôt gouverné, les transforme en modèles testés, et les restitue sous forme de carte et de prévision.
+Le parc français de recharge électrique dépasse les 180 000 points. Savoir où la demande va croître suppose de croiser la localisation des bornes, la consommation réelle du réseau et la météo qui la pilote. Personne ne publie ces trois choses ensemble. VoltFlow les assemble dans un entrepôt gouverné, les transforme en modèles testés, et les restitue sous forme de carte.
 
-## Ce que le projet démontre
+## Résultats
 
-| Domaine | Mise en oeuvre |
+Chiffres produits par le pipeline sur la base consolidée du 18 décembre 2026.
+
+| Indicateur | Valeur |
 |---|---|
-| Data Engineering | ELT idempotent et partitionné, ingestion incrémentale, reprise sur erreur |
-| Snowflake | RBAC, warehouses dimensionnés, stages, Snowpipe, Streams and Tasks, resource monitors |
-| Analytics Engineering | dbt : staging, intermediate, marts, tests, snapshots SCD2, exposures, docs |
-| Orchestration | DAG Airflow avec dépendances, retries, SLA et backfill |
-| DevOps | Terraform pour l'infra Snowflake, Docker, GitHub Actions CI/CD, pre-commit |
-| Data Quality | dbt tests, Elementary, alerting sur anomalies de fraîcheur et de volume |
-| Machine Learning | prévision horaire de consommation (SARIMAX), features servies depuis Snowflake |
-| Géospatial | fonctions ST_ de Snowflake, jointures spatiales, rendu pydeck |
-| FinOps | suivi des crédits Snowflake par warehouse et par modèle dbt |
+| Points de charge chargés | **182 180** |
+| Points après déduplication | **182 178** |
+| Stations distinctes | **54 034** |
+| Communes couvertes | **10 129** sur 34 945, soit **29 %** |
+| Puissance médiane par station | **22 kW** |
+| Points ultra rapides (≥ 150 kW) | **31 462**, soit 17,3 % |
+
+### Qualité de la source
+
+L'audit de la puissance déclarée, porté par un test dbt dédié, révèle que **4,8 % des points publient une puissance inexploitable** :
+
+| Diagnostic | Points | Part |
+|---|---|---|
+| Valeur exploitable | 173 440 | 95,2 % |
+| Champ non rempli, déclaré à 0 | 8 082 | 4,4 % |
+| Valeur aberrante (430 à 16 000 kW) | 639 | 0,35 % |
+| Saisie en watts, corrigée automatiquement | 17 | 0,01 % |
+
+Aucune ligne n'est supprimée. La valeur est neutralisée et la décision tracée dans une colonne `qualite_puissance`, ce qui préserve la couverture géographique : écarter ces lignes aurait fait disparaître 8 721 points de la carte.
 
 ---
 
@@ -38,85 +48,66 @@ Le parc de bornes de recharge français dépasse les 150 000 points. Savoir où 
 
 ```mermaid
 flowchart LR
-    subgraph SRC["Sources publiques"]
-        A1["data.gouv.fr<br/>Bornes IRVE"]
-        A2["ENTSO-E<br/>Conso et production"]
-        A3["Open-Meteo<br/>Météo horaire"]
-        A4["INSEE<br/>Population communes"]
-    end
-
-    subgraph ING["Ingestion"]
-        B["Extracteurs Python<br/>Docker, idempotents"]
-        C["Stage interne<br/>Snowpipe"]
-    end
+    A["data.gouv.fr<br/>Base nationale IRVE<br/>124 Mo, 50 colonnes"]
 
     subgraph SF["Snowflake"]
-        D["RAW<br/>brut, VARIANT"]
-        E["STAGING<br/>typé, nettoyé"]
-        F["MARTS<br/>faits et dimensions"]
-        G["ML<br/>features et prévisions"]
+        direction LR
+        B["Stage interne<br/>STG_RAW"]
+        C["RAW<br/>schéma inféré"]
+        D["STAGING<br/>vue typée et dédoublonnée"]
+        E["MARTS<br/>dim_station<br/>fct_commune_recharge"]
     end
 
-    subgraph SRV["Restitution"]
-        H["Streamlit<br/>carte, KPI, prévision"]
-        I["dbt docs<br/>lineage"]
-        J["Elementary<br/>qualité et alertes"]
-    end
+    F["Streamlit in Snowflake<br/>carte, KPI, filtres"]
 
-    A1 --> B
-    A2 --> B
-    A3 --> B
-    A4 --> B
-    B --> C --> D
-    D -->|dbt| E -->|dbt| F
-    F --> G
-    F --> H
-    G --> H
-    F --> I
-    F --> J
-
-    K["Airflow<br/>orchestration"] -.-> B
-    K -.-> E
-    K -.-> G
-    L["Terraform<br/>infra as code"] -.-> SF
-    M["GitHub Actions<br/>CI/CD"] -.-> K
-    M -.-> H
+    A -->|upload| B
+    B -->|COPY INTO| C
+    C -->|dbt| D
+    D -->|dbt| E
+    E --> F
 ```
 
-### Couches de données
+### Couches
 
-| Couche | Base Snowflake | Rôle | Matérialisation |
+| Couche | Rôle | Matérialisation | Volume |
 |---|---|---|---|
-| RAW | `VOLTFLOW.RAW` | données brutes, aucune transformation, traçabilité par `_loaded_at` et `_source_file` | table |
-| STAGING | `VOLTFLOW.STAGING` | typage, renommage, déduplication, un modèle par source | view |
-| INTERMEDIATE | `VOLTFLOW.STAGING` | jointures spatiales, agrégats horaires, logique métier réutilisable | ephemeral |
-| MARTS | `VOLTFLOW.MARTS` | `fct_consumption_hourly`, `fct_charging_points`, `dim_commune`, `dim_date` | incremental et table |
-| ML | `VOLTFLOW.ML` | table de features et sorties de prévision | table |
+| `RAW` | données brutes, aucune transformation | table | 182 180 lignes |
+| `STAGING` | typage, nettoyage, déduplication | view | 182 178 lignes |
+| `MARTS` | faits et dimensions | table | 54 034 stations, 10 129 communes |
 
-### Modèle de sécurité Snowflake
+La règle est stricte : **on ne touche jamais à RAW**. Corriger une règle de nettoyage revient à reconstruire STAGING, sans retélécharger ni recharger quoi que ce soit.
 
-Trois rôles fonctionnels, aucun usage d'`ACCOUNTADMIN` en dehors du bootstrap Terraform.
+### Modèle de sécurité
+
+Trois rôles fonctionnels, aucun composant ne tourne sous `ACCOUNTADMIN` en dehors du bootstrap.
 
 | Rôle | Droits | Utilisé par |
 |---|---|---|
-| `VOLTFLOW_LOADER` | write sur `RAW` | extracteurs et Snowpipe |
-| `VOLTFLOW_TRANSFORMER` | read `RAW`, write `STAGING` et `MARTS` | dbt |
-| `VOLTFLOW_REPORTER` | read `MARTS` et `ML` | Streamlit et BI |
+| `VOLTFLOW_LOADER` | écriture sur `RAW` | ingestion |
+| `VOLTFLOW_TRANSFORMER` | lecture `RAW`, écriture `STAGING` et `MARTS` | dbt |
+| `VOLTFLOW_REPORTER` | lecture `MARTS` seule | application Streamlit |
+
+L'application ne peut structurellement pas lire les données brutes.
+
+### Maîtrise des coûts
+
+Warehouse XS, `AUTO_SUSPEND` à 60 secondes, `INITIALLY_SUSPENDED`. L'ensemble du pipeline, chargement de 124 Mo compris, consomme moins de 5 crédits.
 
 ---
 
-## Stack
+## Tests dbt
 
-| Brique | Outil | Pourquoi |
+Huit tests s'exécutent à chaque `dbt build`.
+
+| Test | Type | Objet |
 |---|---|---|
-| Entrepôt | Snowflake | séparation stockage et calcul, support géospatial natif, Streams and Tasks |
-| Transformation | dbt Core | tests, lineage et documentation versionnés avec le code |
-| Orchestration | Airflow 2 (Docker) | standard du marché, backfill et SLA |
-| Infra as code | Terraform (provider Snowflake) | infra reproductible et revue en pull request |
-| Application | Streamlit + pydeck | restitution cartographique rapide |
-| Qualité | dbt tests + Elementary | tests unitaires de données et détection d'anomalies |
-| CI/CD | GitHub Actions | lint, tests, build dbt sur un schéma éphémère, déploiement |
-| Packaging | uv + Docker | environnement reproductible, images légères |
+| `unique` et `not_null` sur `pdc_id` | générique | garantit le grain d'une ligne par point de charge |
+| `not_null` sur `station_id` | générique | aucun point orphelin |
+| `accepted_values` sur `categorie_puissance` | générique | verrouille le vocabulaire métier |
+| `not_null` et `accepted_values` sur `qualite_puissance` | générique | chaque décision de nettoyage est tracée |
+| `assert_puissance_plausible` | singulier | échoue si une puissance impossible survit au nettoyage |
+
+C'est ce dernier test qui a mis au jour les 8 738 valeurs douteuses de la source.
 
 ---
 
@@ -124,80 +115,60 @@ Trois rôles fonctionnels, aucun usage d'`ACCOUNTADMIN` en dehors du bootstrap T
 
 ```
 voltflow/
-├── infra/terraform/        # bases, schémas, rôles, warehouses, resource monitors
-├── extractors/
-│   ├── common/             # client Snowflake, logging, contrats Pydantic
-│   ├── irve/               # bornes de recharge data.gouv.fr
-│   ├── energy/             # consommation et production ENTSO-E
-│   └── weather/            # Open-Meteo
-├── transform/              # projet dbt (models, tests, snapshots, macros)
-├── orchestration/dags/     # DAGs Airflow
-├── ml/                     # entraînement et scoring SARIMAX
-├── app/                    # application Streamlit
-├── tests/                  # tests unitaires Python
-├── docs/                   # architecture, décisions, captures
-└── .github/workflows/      # CI et CD
+├── snowflake/
+│   ├── 01_infrastructure.sql       # warehouse, base, schémas
+│   ├── 02_roles_et_droits.sql      # RBAC, moindre privilège
+│   └── 03_ingestion_irve.sql       # stage, INFER_SCHEMA, COPY INTO
+├── transform/                      # projet dbt
+│   ├── models/
+│   │   ├── sources.yml
+│   │   ├── stg_irve_points_de_charge.sql
+│   │   ├── stg_irve_points_de_charge.yml
+│   │   ├── dim_station.sql
+│   │   └── fct_commune_recharge.sql
+│   ├── macros/generate_schema_name.sql
+│   └── tests/assert_puissance_plausible.sql
+├── app/voltflow_app.py             # Streamlit in Snowflake
+├── docs/architecture.md            # décisions techniques
+└── .github/workflows/ci.yml
 ```
 
 ---
 
-## Démarrage rapide
+## Reproduire le projet
 
-Prérequis : Python 3.11, [uv](https://docs.astral.sh/uv/), Docker, un compte Snowflake (l'essai gratuit suffit).
+Prérequis : un compte Snowflake, l'essai gratuit suffit.
 
-```bash
-git clone https://github.com/Mohamed-rachdi/voltflow.git
-cd voltflow
+1. Exécuter `snowflake/01_infrastructure.sql` puis `02_roles_et_droits.sql` dans une feuille SQL.
+2. Télécharger la [base nationale consolidée IRVE](https://www.data.gouv.fr/fr/datasets/r/4ca78c71-4ea4-475d-bd3a-d4aef88f7bf8) et la déposer dans le stage `VOLTFLOW.RAW.STG_RAW`.
+3. Exécuter `snowflake/03_ingestion_irve.sql`.
+4. Créer un projet dbt dans Snowflake Workspaces à partir du dossier `transform/`, puis lancer `dbt build`.
+5. Créer une application Streamlit à partir de `app/voltflow_app.py`.
 
-uv sync
-cp .env.example .env        # renseigner les identifiants Snowflake
-make check-conn             # valide la connexion
-```
+### Note sur l'ingestion
 
-Déployer l'infra Snowflake :
-
-```bash
-cd infra/terraform
-terraform init
-terraform plan
-terraform apply
-```
-
-Lancer les transformations :
-
-```bash
-cd transform
-uv run dbt deps
-uv run dbt build --target dev
-uv run dbt docs generate && uv run dbt docs serve
-```
-
-Lancer l'application :
-
-```bash
-uv run streamlit run app/main.py
-```
+Le compte d'essai Snowflake n'autorise pas les *External Access Integrations*, donc Snowflake ne peut pas appeler l'API de data.gouv.fr lui-même. Le fichier est déposé manuellement dans un stage interne. La cible de production reste un chargement automatisé par Snowpipe sur arrivée de fichier, qui ne change rien aux couches situées en aval.
 
 ---
 
 ## Feuille de route
 
-- [x] 1. Fondations : structure du dépôt, environnement reproductible, connexion Snowflake
-- [ ] 2. Terraform : bases, schémas, rôles, warehouses, resource monitors
-- [ ] 3. Extracteurs Python et chargement RAW idempotent
-- [ ] 4. Ingestion automatique : stage, Snowpipe, Streams and Tasks
-- [ ] 5. dbt staging : sources, tests de fraîcheur, documentation
-- [ ] 6. dbt intermediate et marts : incremental, snapshots SCD2, jointures spatiales
-- [ ] 7. Airflow : DAG complet avec retries, SLA et backfill
-- [ ] 8. Prévision de consommation : features Snowflake et modèle SARIMAX
-- [ ] 9. Application Streamlit : carte, KPI, prévision, déploiement
-- [ ] 10. Industrialisation : CI/CD, Elementary, monitoring des coûts
+- [x] Infrastructure Snowflake et modèle de rôles
+- [x] Ingestion de la base IRVE, 182 180 points
+- [x] Couche STAGING dbt avec 8 tests
+- [x] Couche MARTS, stations et communes
+- [x] Application Streamlit cartographique
+- [ ] Consommation électrique régionale, source éCO2mix
+- [ ] Température horaire, source Open-Meteo
+- [ ] Jointure spatiale et analyse de couverture par densité de population
+- [ ] Prévision de consommation par SARIMAX
+- [ ] Orchestration par Snowflake Tasks
 
 ---
 
 ## Décisions techniques
 
-Les arbitrages structurants sont consignés dans [`docs/architecture.md`](docs/architecture.md) : pourquoi Snowflake plutôt que BigQuery ici, pourquoi dbt Core plutôt que dbt Cloud, pourquoi SARIMAX plutôt qu'un modèle plus lourd, et comment les coûts restent sous contrôle.
+Les arbitrages structurants sont consignés dans [`docs/architecture.md`](docs/architecture.md).
 
 ---
 
