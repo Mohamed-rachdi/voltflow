@@ -14,7 +14,7 @@ __pycache__/
 *.pyc
 .ruff_cache/
 
-# donnees : le CSV source fait 124 Mo, il se retelecharge
+# donnees sources : le CSV fait 124 Mo, il se retelecharge
 data/
 *.csv
 *.parquet
