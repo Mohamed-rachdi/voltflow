@@ -46,9 +46,9 @@ Aucune ligne n'est supprimée. La valeur est neutralisée et la décision tracé
 
 ## Aperçu
 
-![Carte des stations de recharge](docs/images/carte_streamlit_v1.png)
+![Carte des stations de recharge](docs/images/carte_streamlit.png)
 
-Application Streamlit in Snowflake : 54 034 stations filtrables par opérateur et par puissance, servies depuis la couche MARTS en lecture seule.
+Application Streamlit in Snowflake : 54 034 stations filtrables par opérateur et par puissance, colorées par catégorie de puissance et servies depuis la couche MARTS en lecture seule. La densité fait apparaître l'Île-de-France, l'axe rhodanien et le littoral méditerranéen.
 
 ---
 
