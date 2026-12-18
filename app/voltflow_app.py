@@ -6,11 +6,19 @@ VOLTFLOW_REPORTER, qui n a qu un droit de lecture sur les marts.
 """
 
 import pandas as pd
+import pydeck as pdk
 import streamlit as st
 from snowflake.snowpark.context import get_active_session
 
 st.set_page_config(page_title="VoltFlow", layout="wide")
 session = get_active_session()
+
+COULEURS = {
+    "ultra_rapide": [229, 57, 53],
+    "rapide": [245, 145, 32],
+    "accelere": [41, 181, 232],
+    "normal": [120, 134, 150],
+}
 
 st.title("VoltFlow")
 st.caption("Infrastructure de recharge pour vehicules electriques en France")
@@ -53,8 +61,21 @@ def charger_communes() -> pd.DataFrame:
 
 
 def formater(valeur: float) -> str:
-    """Separateur de milliers par espace insecable, usage francais."""
+    """Separateur de milliers par espace, usage francais."""
     return f"{int(valeur):,}".replace(",", " ")
+
+
+def classer(puissance: float) -> str:
+    """Reprend la logique de categorie_puissance definie dans dbt."""
+    if pd.isna(puissance):
+        return "normal"
+    if puissance >= 150:
+        return "ultra_rapide"
+    if puissance >= 50:
+        return "rapide"
+    if puissance >= 22:
+        return "accelere"
+    return "normal"
 
 
 stations = charger_stations()
@@ -79,7 +100,9 @@ c1, c2, c3, c4 = st.columns(4)
 c1.metric("Stations", formater(len(filtre)))
 c2.metric("Points de charge", formater(filtre["nb_points_de_charge"].sum()))
 c3.metric("Points ultra rapides", formater(filtre["nb_ultra_rapide"].sum()))
-c4.metric("Puissance mediane", f"{filtre['puissance_max_kw'].median():.0f} kW")
+
+mediane = filtre["puissance_max_kw"].median()
+c4.metric("Puissance mediane", "n/a" if pd.isna(mediane) else f"{mediane:.0f} kW")
 
 # --------------------------------------------------------------- carte
 st.subheader("Repartition geographique")
@@ -87,8 +110,43 @@ st.subheader("Repartition geographique")
 if filtre.empty:
     st.warning("Aucune station ne correspond aux filtres.")
 else:
-    echantillon = filtre.sample(min(5000, len(filtre)), random_state=42)
-    st.map(echantillon[["lat", "lon"]], size=20)
+    echantillon = filtre.sample(min(20000, len(filtre)), random_state=42).copy()
+    echantillon["categorie"] = echantillon["puissance_max_kw"].apply(classer)
+    echantillon["couleur"] = echantillon["categorie"].map(COULEURS)
+    echantillon["puissance_txt"] = (
+        echantillon["puissance_max_kw"].fillna(0).round(0).astype(int).astype(str) + " kW"
+    )
+
+    couche = pdk.Layer(
+        "ScatterplotLayer",
+        data=echantillon,
+        get_position=["lon", "lat"],
+        get_fill_color="couleur",
+        get_radius=700,
+        radius_min_pixels=1,
+        radius_max_pixels=5,
+        opacity=0.35,
+        pickable=True,
+    )
+
+    st.pydeck_chart(
+        pdk.Deck(
+            layers=[couche],
+            initial_view_state=pdk.ViewState(
+                latitude=46.6, longitude=2.4, zoom=4.7, pitch=0
+            ),
+            map_style=None,
+            tooltip={"text": "{station_nom}\n{operateur}\n{puissance_txt}"},
+        ),
+        use_container_width=True,
+    )
+
+    legende = " &nbsp;&nbsp;&nbsp; ".join(
+        f"<span style='color:rgb({r},{g},{b});font-size:20px'>&#9679;</span> "
+        f"{nom.replace('_', ' ')}"
+        for nom, (r, g, b) in COULEURS.items()
+    )
+    st.markdown(legende, unsafe_allow_html=True)
     st.caption(f"Echantillon de {formater(len(echantillon))} stations affichees")
 
 # ---------------------------------------------------------- operateurs
