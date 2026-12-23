@@ -1,27 +1,41 @@
 name: CI
 
+# Deux niveaux de controle a chaque push et chaque pull request :
+#   1. qualite du code  : lint SQL, lint Python, validation YAML
+#   2. qualite des donnees : dbt build sur un schema ephemere propre a la PR
+#
+# Le job dbt ne s execute que si les secrets Snowflake sont configures,
+# pour que le depot reste clonable et testable par n importe qui.
+
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DBT_PROFILES_DIR: ${{ github.workspace }}/transform
+
 jobs:
-  qualite:
-    name: Validation des fichiers du projet
+
+  lint:
+    name: Qualite du code
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Installer les outils de lint
-        run: pip install sqlfluff==3.2.5 pyyaml ruff
+      - name: Installer les outils
+        run: pip install --quiet sqlfluff==3.2.5 ruff==0.8.4 pyyaml
 
-      - name: Valider les fichiers YAML
+      - name: Validation des fichiers YAML
         run: |
           python - <<'PY'
           import pathlib, sys, yaml
@@ -38,8 +52,73 @@ jobs:
           sys.exit(1 if erreurs else 0)
           PY
 
-      - name: Lint de l application Streamlit
+      - name: Lint Python de l application Streamlit
         run: ruff check app/
 
-      - name: Lint SQL des scripts Snowflake
+      - name: Lint SQL des scripts d infrastructure
         run: sqlfluff lint snowflake/ --dialect snowflake --nofail
+
+  donnees:
+    name: Qualite des donnees
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verifier la presence des secrets Snowflake
+        id: secrets
+        run: |
+          if [ -z "${{ secrets.SNOWFLAKE_ACCOUNT }}" ]; then
+            echo "disponible=false" >> "$GITHUB_OUTPUT"
+            echo "Secrets Snowflake absents, etape ignoree."
+          else
+            echo "disponible=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-python@v5
+        if: steps.secrets.outputs.disponible == 'true'
+        with:
+          python-version: "3.11"
+
+      - name: Installer dbt
+        if: steps.secrets.outputs.disponible == 'true'
+        run: pip install --quiet dbt-snowflake==1.9.2
+
+      - name: Generer le profil dbt de CI
+        if: steps.secrets.outputs.disponible == 'true'
+        env:
+          SCHEMA_PR: PR_${{ github.event.number || github.run_id }}
+        run: |
+          cat > transform/profiles.yml <<PROFILE
+          voltflow_dbt:
+            target: ci
+            outputs:
+              ci:
+                type: snowflake
+                account: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+                user: ${{ secrets.SNOWFLAKE_USER }}
+                password: ${{ secrets.SNOWFLAKE_PASSWORD }}
+                role: VOLTFLOW_TRANSFORMER
+                warehouse: WH_VOLTFLOW
+                database: VOLTFLOW
+                schema: \$SCHEMA_PR
+                threads: 8
+                client_session_keep_alive: false
+          PROFILE
+
+      # dbt build execute les modeles PUIS les tests. Une donnee hors
+      # norme fait echouer la pull request, exactement comme un test unitaire.
+      - name: dbt build sur un schema ephemere
+        if: steps.secrets.outputs.disponible == 'true'
+        working-directory: transform
+        run: |
+          dbt deps --quiet || true
+          dbt build --target ci --fail-fast
+
+      - name: Supprimer le schema ephemere
+        if: always() && steps.secrets.outputs.disponible == 'true'
+        working-directory: transform
+        env:
+          SCHEMA_PR: PR_${{ github.event.number || github.run_id }}
+        run: |
+          dbt run-operation drop_pr_schema --args "{schema: $SCHEMA_PR}" --target ci || true

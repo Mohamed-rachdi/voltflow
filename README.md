@@ -119,6 +119,46 @@ C'est ce dernier test qui a mis au jour les 8 738 valeurs douteuses de la source
 
 ---
 
+## CI/CD
+
+Les pipelines sont traités comme du code applicatif : versionnés, testés à chaque modification, déployés sans intervention manuelle.
+
+### Intégration continue, à chaque push et chaque pull request
+
+| Étape | Outil | Ce qui est vérifié |
+|---|---|---|
+| Lint SQL | sqlfluff | style et syntaxe des scripts d'infrastructure |
+| Lint Python | ruff | code de l'application Streamlit |
+| Validation YAML | PyYAML | sources, schémas et manifestes |
+| Build et tests de données | dbt build | les 5 modèles et les 8 tests, sur un schéma `PR_<numéro>` isolé |
+
+Le schéma éphémère est détruit en fin de job, y compris si le build échoue. Une donnée hors norme fait échouer la pull request, au même titre qu'un test unitaire.
+
+### Déploiement continu, après fusion sur `main`
+
+```
+main ──> dev : snow dbt deploy + build        (automatique)
+          │
+          └──> production                      (validation manuelle)
+                 ├── snow dbt execute build --target prod
+                 ├── snow streamlit deploy
+                 └── reprise de la tâche planifiée
+```
+
+L'environnement `production` de GitHub exige l'approbation d'un relecteur avant de démarrer. Ni le projet dbt ni l'application ne sont jamais déployés à la main depuis Snowsight.
+
+### Orchestration et supervision
+
+Une tâche Snowflake reconstruit les couches et rejoue les tests chaque jour à 6 h. Elle se suspend d'elle-même après trois échecs consécutifs. Une alerte distincte surveille la fraîcheur de la table de faits et envoie un e-mail si elle dépasse 36 heures.
+
+Tout est dans [`snowflake/04_orchestration_et_alertes.sql`](snowflake/04_orchestration_et_alertes.sql).
+
+### Secrets à configurer
+
+`SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USER` et `SNOWFLAKE_PASSWORD` dans Settings → Secrets and variables → Actions. Sans eux, le job de lint tourne quand même et le job de données est ignoré proprement.
+
+---
+
 ## Structure du dépôt
 
 ```
@@ -126,7 +166,8 @@ voltflow/
 ├── snowflake/
 │   ├── 01_infrastructure.sql       # warehouse, base, schémas
 │   ├── 02_roles_et_droits.sql      # RBAC, moindre privilège
-│   └── 03_ingestion_irve.sql       # stage, INFER_SCHEMA, COPY INTO
+│   ├── 03_ingestion_irve.sql       # stage, INFER_SCHEMA, COPY INTO
+│   └── 04_orchestration_et_alertes.sql
 ├── transform/                      # projet dbt
 │   ├── models/
 │   │   ├── sources.yml
@@ -136,9 +177,13 @@ voltflow/
 │   │   └── fct_commune_recharge.sql
 │   ├── macros/generate_schema_name.sql
 │   └── tests/assert_puissance_plausible.sql
-├── app/voltflow_app.py             # Streamlit in Snowflake
+├── app/
+│   ├── voltflow_app.py             # Streamlit in Snowflake
+│   └── snowflake.yml               # manifeste de déploiement CLI
 ├── docs/architecture.md            # décisions techniques
-└── .github/workflows/ci.yml
+└── .github/workflows/
+    ├── ci.yml                      # lint + dbt build sur schéma éphémère
+    └── cd.yml                      # déploiement dev puis prod
 ```
 
 ---
@@ -170,7 +215,8 @@ Le compte d'essai Snowflake n'autorise pas les *External Access Integrations*, d
 - [ ] Température horaire, source Open-Meteo
 - [ ] Jointure spatiale et analyse de couverture par densité de population
 - [ ] Prévision de consommation par SARIMAX
-- [ ] Orchestration par Snowflake Tasks
+- [x] Orchestration par Snowflake Tasks, alertes de fraîcheur
+- [x] CI/CD GitHub Actions, déploiement dbt et Streamlit par la CLI Snowflake
 
 ---
 

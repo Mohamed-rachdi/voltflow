@@ -1,0 +1,74 @@
+name: CD
+
+# Deploiement automatique apres fusion sur main.
+#
+#   dev      : deploye et execute sans intervention
+#   prod     : protege par l environnement GitHub "production",
+#              qui exige une validation manuelle avant de demarrer
+#
+# Rien n est deploye a la main dans Snowsight : le projet dbt et
+# l application Streamlit sont tous deux pousses par la CLI Snowflake.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+  SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+  SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+  SNOWFLAKE_ROLE: VOLTFLOW_TRANSFORMER
+  SNOWFLAKE_WAREHOUSE: WH_VOLTFLOW
+  SNOWFLAKE_DATABASE: VOLTFLOW
+
+jobs:
+
+  dev:
+    name: Deploiement dev
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: snowflakedb/snowflake-actions@v3
+        with:
+          cli-version: "3.16"
+
+      - name: Verifier la connexion
+        run: snow connection test -x
+
+      - name: Deployer le projet dbt
+        run: |
+          snow dbt deploy VOLTFLOW_DBT \
+            --source transform \
+            --profiles-dir transform \
+            --force \
+            --database VOLTFLOW \
+            --schema MARTS
+
+      - name: Construire et tester en dev
+        run: snow dbt execute VOLTFLOW_DBT build --target dev
+
+  prod:
+    name: Deploiement production
+    runs-on: ubuntu-latest
+    needs: dev
+    # Validation manuelle : configurer l environnement "production"
+    # dans Settings > Environments avec un reviewer obligatoire.
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: snowflakedb/snowflake-actions@v3
+        with:
+          cli-version: "3.16"
+
+      - name: Construire et tester en production
+        run: snow dbt execute VOLTFLOW_DBT build --target prod
+
+      - name: Deployer l application Streamlit
+        working-directory: app
+        run: snow streamlit deploy --replace
+
+      - name: Reactiver la tache planifiee
+        run: snow sql -q "ALTER TASK VOLTFLOW.MARTS.TASK_VOLTFLOW_DBT_BUILD RESUME" || true

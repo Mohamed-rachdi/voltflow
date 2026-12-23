@@ -1,0 +1,14 @@
+definition_version: 2
+
+entities:
+  voltflow_app:
+    type: streamlit
+    identifier:
+      name: voltflow_app
+      database: VOLTFLOW
+      schema: MARTS
+    main_file: voltflow_app.py
+    query_warehouse: WH_VOLTFLOW
+    title: VoltFlow
+    artifacts:
+      - voltflow_app.py
